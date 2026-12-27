@@ -26,7 +26,7 @@ code=code.split("\n").filter(line=>!line.startsWith("//# sourceMappingURL=")).jo
 if(!code.includes("export"))throw new Error("Expected a module worker bundle");
 for(const name of ["DIARY_PASSWORD_HASH","VAPID_PRIVATE_KEY"]){const secret=process.env[name]; if(secret&&secret.length>15&&code.includes(secret))throw new Error("Refusing build: runtime secret embedded in Worker output: "+name);}
 await fs.writeFile(join(output,"_worker.js"),code,"utf8");
-await fs.writeFile(join(output,"_routes.json"),JSON.stringify({version:1,include:["/*"],exclude:["/_next/static/*"]}));
+await fs.writeFile(join(output,"_routes.json"),JSON.stringify({version:1,include:["/*"],exclude:["/_next/static/*","/manifest.json","/sw.js","/icon-192.png","/icon-512.png","/placeholder-poster.svg"]}));
 async function checkAssets(dir){
  for(const entry of await fs.readdir(dir,{withFileTypes:true})){
   const path=join(dir,entry.name);
