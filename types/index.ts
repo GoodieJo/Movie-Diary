@@ -120,6 +120,9 @@ export interface PaginatedResponse<T> {
 // Stats type
 export interface DiaryStats {
   total_movies: number;
+  known_hours_together?: number;
+  matching_tastes?: { compared: number; within_one_point: number };
+  by_year?: { year: string; count: number }[];
   movies_this_year: number;
   movies_this_month: number;
   avg_rating: number;

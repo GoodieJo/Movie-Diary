@@ -1,19 +1,24 @@
 name = "movie-diary"
-compatibility_date = "2024-09-23"
-compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = ".vercel/output/static"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
-[[d1_databases]]
+# Existing production resources; encrypted variables remain in Cloudflare.
+[env.production]
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+
+[[env.production.d1_databases]]
 binding = "DB"
 database_name = "movie-diary-db"
 database_id = "68a7ec13-8d1d-4322-8b4e-79fb2543d64d"
 migrations_dir = "database/migrations"
 
-[[r2_buckets]]
+[[env.production.r2_buckets]]
 binding = "PHOTOS_BUCKET"
 bucket_name = "movie-diary-photos"
 
-# Local dev overrides (used by `wrangler pages dev`)
-[dev]
-port = 3000
-local_protocol = "http"
+# Never point public preview builds at real personal diary data or credentials.
+[env.preview]
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]

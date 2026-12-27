@@ -1,5 +1,5 @@
 "use client";
-export const runtime = "edge";
+
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -41,10 +41,10 @@ export default function EntryDetailPage() {
 
   async function handleDelete() {
     if (!confirm("Delete this memory? This can't be undone.")) return;
-    setDeleting(true);
-    await fetch(`/api/entries/${id}`, { method: "DELETE" });
+    if(deleting)return;setDeleting(true);
+    try{const res=await fetch("/api/entries/"+id,{method:"DELETE"});if(!res.ok)throw new Error();
     toast({ title: "Entry deleted", description: "Memory removed from your diary." });
-    router.push("/entries");
+    router.push("/entries");}catch{toast({title:"Entry not deleted",description:"Please try again.",variant:"destructive"});setDeleting(false);}
   }
 
   if (loading) {

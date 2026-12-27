@@ -1,4 +1,5 @@
 import { getDb } from "@/lib/db-adapter";
+import { isAllowedPushEndpoint, isPushKey } from "@/lib/push-validation";
 import type { PushSubscription, VapidKeys } from "@block65/webcrypto-web-push";
 
 interface PushEnv {
@@ -9,8 +10,8 @@ interface PushEnv {
 
 async function getPushEnv(): Promise<PushEnv> {
   try {
-    const { getRequestContext } = await import("@cloudflare/next-on-pages");
-    const ctx = getRequestContext();
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const ctx = getCloudflareContext();
     const env = ctx.env as Record<string, unknown>;
     if (env.VAPID_PRIVATE_KEY) {
       return {
@@ -60,7 +61,7 @@ export async function sendPush(
     if (!db) return;
 
     const subs = await db.query<StoredSubscription>(
-      "SELECT id, person, endpoint, p256dh, auth FROM push_subscriptions WHERE person != ?",
+      "SELECT id, person, endpoint, p256dh, auth FROM push_subscriptions WHERE person != ? ORDER BY created_at DESC LIMIT 10",
       [excludePerson]
     );
     if (subs.length === 0) return;
@@ -75,6 +76,7 @@ export async function sendPush(
 
     await Promise.all(
       subs.map(async (sub) => {
+        if (!isAllowedPushEndpoint(sub.endpoint) || !isPushKey(sub.p256dh, 65, true) || !isPushKey(sub.auth, 16)) return;
         const subscription: PushSubscription = {
           endpoint: sub.endpoint,
           expirationTime: null,
@@ -83,20 +85,25 @@ export async function sendPush(
 
         try {
           const payload = await buildPushPayload(
-            { data: JSON.stringify(message), options: { ttl: 60 * 60 * 24 } },
+            { data: JSON.stringify({ title: "Movie Diary", body: "You have a new diary update.", url: message.url }), options: { ttl: 60 * 60 * 24 } },
             subscription,
             vapid
           );
-          const res = await fetch(sub.endpoint, payload as RequestInit);
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          let res: Response;
+          try { res = await fetch(sub.endpoint, { ...(payload as RequestInit), redirect: "error", signal: controller.signal }); }
+          finally { clearTimeout(timeout); }
           if (res.status === 404 || res.status === 410) {
             await db.execute("DELETE FROM push_subscriptions WHERE id = ?", [sub.id]);
           }
         } catch (err) {
-          console.error("[push] failed to send to", sub.id, err);
+          console.error("[push] failed to send", sub.id);
         }
       })
     );
   } catch (err) {
-    console.error("[push] sendPush failed", err);
+    console.error("[push] sendPush failed");
   }
 }
+

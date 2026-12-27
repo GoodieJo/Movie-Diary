@@ -17,10 +17,13 @@ export function Navbar() {
   const router = useRouter();
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const res = await fetch("/api/auth/logout", { method: "POST" });
+    if (!res.ok) { window.alert("Could not lock the diary. Please retry."); return; }
+    try { for (const key of Object.keys(sessionStorage)) if(key.startsWith("movie-diary-draft-v1:")) sessionStorage.removeItem(key); } catch {}
     router.push("/");
     router.refresh();
   }
+  if (pathname === "/") return null;
   return (
     <>
       {/* Desktop top nav */}
@@ -76,13 +79,13 @@ export function Navbar() {
       </nav>
 
       {/* Mobile bottom nav */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#fffdf7] border-t border-[#e8dcc8] flex items-center justify-around px-2 py-2 shadow-[0_-2px_10px_rgba(61,43,31,0.08)]">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#fffdf7] border-t border-[#e8dcc8] flex items-center justify-between px-1 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-2px_10px_rgba(61,43,31,0.08)]">
         {links.map(({ href, label, icon: Icon }) => (
           <Link
             key={href}
             href={href}
             className={cn(
-              "flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+              "flex flex-col items-center gap-0.5 flex-1 min-w-0 px-0 py-1.5 rounded-lg text-[10px] transition-colors",
               pathname === href ? "text-rose-500" : "text-[#9e7a60]"
             )}
           >
@@ -92,7 +95,7 @@ export function Navbar() {
         ))}
             <Link
           href="/add"
-          className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-xs text-rose-500"
+          className="flex flex-col items-center gap-0.5 flex-1 min-w-0 px-0 py-1.5 rounded-lg text-[10px] text-rose-500"
         >
           <Plus size={20} />
           <span>Add</span>
@@ -100,7 +103,7 @@ export function Navbar() {
                 <Link
           href="/settings"
           className={cn(
-            "flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+            "flex flex-col items-center gap-0.5 flex-1 min-w-0 px-0 py-1.5 rounded-lg text-[10px] transition-colors",
             pathname === "/settings" ? "text-rose-500" : "text-[#9e7a60]"
           )}
         >
@@ -109,7 +112,7 @@ export function Navbar() {
         </Link>
         <button
           onClick={handleLogout}
-          className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-xs text-[#9e7a60]"
+          className="flex flex-col items-center gap-0.5 flex-1 min-w-0 px-0 py-1.5 rounded-lg text-[10px] text-[#9e7a60]"
         >
           <LogOut size={20} />
           <span>Lock</span>

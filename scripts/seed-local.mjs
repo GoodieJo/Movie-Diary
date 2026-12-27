@@ -3,7 +3,7 @@
  * Run: node scripts/seed-local.mjs
  */
 import { createClient } from "@libsql/client";
-import { mkdirSync, existsSync } from "fs";
+import { mkdirSync, existsSync, readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 `);
 
+for (const migration of ["0008_auth_sessions.sql"]) {
+  const path = join(root, "database", "migrations", migration);
+  if (existsSync(path)) await db.executeMultiple(readFileSync(path, "utf8"));
+}
 const existing = await db.execute("SELECT COUNT(*) as cnt FROM movies");
 if (Number(existing.rows[0].cnt) > 0) {
   console.log("Database already seeded. Delete .local-db/ to reset."); process.exit(0);
@@ -79,3 +83,5 @@ for (const [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p] of entries)
 
 console.log("Seeded 10 movies + entries into", dbFile);
 process.exit(0);
+
+

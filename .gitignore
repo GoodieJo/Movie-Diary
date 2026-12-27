@@ -39,3 +39,12 @@ coverage/
 .wrangler/state/
 .local-db
 
+
+.open-next/
+.wrangler/
+.dev.vars*
+.test-node/
+.npm-cache/
+.env*
+
+.pages-worker-build/

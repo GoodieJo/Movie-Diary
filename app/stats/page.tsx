@@ -50,11 +50,13 @@ function StatCard({ icon: Icon, label, value, sub, color = "rose" }: {
 export default function StatsPage() {
   const [stats, setStats] = useState<DiaryStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     fetch("/api/stats")
-      .then(r => r.json())
+      .then(r => { if (!r.ok) throw new Error("Stats unavailable"); return r.json(); })
       .then(d => setStats(d as import("@/types").DiaryStats))
+      .catch(() => setError(true))
       .finally(() => setLoading(false));
   }, []);
 
@@ -72,6 +74,8 @@ export default function StatsPage() {
       </div>
     );
   }
+
+  if (error) return <div role="alert" className="text-center py-16">Could not load statistics. <button className="underline" onClick={() => window.location.reload()}>Try again</button></div>;
 
   if (!stats || stats.total_movies === 0) {
     return (
@@ -98,6 +102,14 @@ const ratingsDist = Array.from({ length: 10 }, (_, i) => i + 1).map(s => ({
         <p className="handwriting text-rose-400 text-lg mt-1">by the numbers 📊</p>
       </motion.div>
 
+      <section className="diary-card p-5 space-y-4">
+        <h2 className="font-display text-xl font-semibold">Our time together</h2>
+        <div className="grid grid-cols-2 gap-4">
+          <div><p className="text-2xl font-bold">{stats.known_hours_together ?? 0} h</p><p className="text-xs">Recorded or movie-runtime hours</p></div>
+          <div><p className="text-2xl font-bold">{stats.matching_tastes?.compared ? Math.round(100*stats.matching_tastes.within_one_point/stats.matching_tastes.compared)+"%" : "—"}</p><p className="text-xs">Ratings within one point</p></div>
+        </div>
+        {(stats.by_year??[]).length>0 && <div className="flex flex-wrap gap-2">{stats.by_year!.map(y=><span key={y.year} className="rounded-lg bg-[#f8f2e8] px-3 py-2 text-sm">{y.year}: {y.count} memories</span>)}</div>}
+      </section>
       {/* Top stats grid */}
       <div className="grid grid-cols-2 gap-4">
         <StatCard icon={Film}     label="Total Movies"     value={stats.total_movies}      color="rose" />

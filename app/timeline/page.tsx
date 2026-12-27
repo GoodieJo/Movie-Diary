@@ -15,33 +15,41 @@ export default function TimelinePage() {
   const [year, setYear] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [yearLoading, setYearLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState(false);
 
   // Which years have entries (newest first); open on the latest one
   useEffect(() => {
-    fetch("/api/entries?limit=1&withYears=1")
-      .then(r => r.json() as Promise<{ years?: { year: string; count: number }[] }>)
+    fetch("/api/entries?yearsOnly=1")
+      .then(r => { if (!r.ok) throw new Error("Unavailable"); return r.json() as Promise<{ years?: { year: string; count: number }[] }>; })
       .then(d => {
         const ys = d.years ?? [];
         setYears(ys);
         setYear(ys[0]?.year ?? null);
         if (ys.length === 0) setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => { setError(true); setLoading(false); });
   }, []);
 
-  // Load every entry of the selected year (no cap)
+  // Load only one compact page of the chosen year; never pull the entire diary.
   useEffect(() => {
     if (!year) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setYearLoading(true);
-    fetch(`/api/entries?sort=newest&year=${year}&limit=1000`)
-      .then(r => r.json() as Promise<{ items: DiaryEntry[] }>)
-      .then(d => { if (!cancelled) setEntries(d.items ?? []); })
-      .finally(() => { if (!cancelled) { setYearLoading(false); setLoading(false); } });
-    return () => { cancelled = true; };
-  }, [year]);
+    setError(false);
+    fetch(`/api/entries?sort=newest&year=${encodeURIComponent(year)}&limit=40&page=${page}&summary=1`, { signal: controller.signal })
+      .then(r => { if (!r.ok) throw new Error("Unavailable"); return r.json() as Promise<{ items: DiaryEntry[]; total: number }>; })
+      .then(d => { if (!controller.signal.aborted) {
+        setEntries(prev => page === 1 ? d.items : [...prev, ...d.items.filter(e => !prev.some(p => p.id === e.id))]);
+        setHasMore(page * 40 < d.total);
+      } })
+      .catch(() => { if (!controller.signal.aborted) setError(true); })
+      .finally(() => { if (!controller.signal.aborted) { setYearLoading(false); setLoading(false); } });
+    return () => controller.abort();
+  }, [year, page]);
 
-  const changeYear = (y: string) => { setYear(y); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const changeYear = (y: string) => { setEntries([]); setPage(1); setYear(y); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const yearIdx = years.findIndex(y => y.year === year);
   const newerYear = yearIdx > 0 ? years[yearIdx - 1].year : null;
   const olderYear = yearIdx >= 0 && yearIdx < years.length - 1 ? years[yearIdx + 1].year : null;
@@ -119,7 +127,7 @@ export default function TimelinePage() {
         </div>
       )}
 
-      {yearLoading ? (
+      {error ? <div role="alert" className="text-center py-10">Could not load your timeline. <button className="underline" onClick={() => window.location.reload()}>Try again</button></div> : yearLoading && page === 1 ? (
         <p className="text-center py-16 handwriting text-rose-400 text-lg animate-pulse">turning the page… 💕</p>
       ) : groupedYears.length === 0 ? (
         <div className="text-center py-16">
@@ -202,7 +210,8 @@ export default function TimelinePage() {
               </div>
             </motion.div>
           ))}
-          {olderYear && (
+          {hasMore && <button disabled={yearLoading} onClick={() => setPage(p => p + 1)} className="w-full py-3 rounded-xl border border-[#e8dcc8] bg-white text-sm text-[#7a5c47] disabled:opacity-60">{yearLoading ? "Loading..." : "Load more from this year"}</button>}
+          {!hasMore && olderYear && (
             <button
               onClick={() => changeYear(olderYear)}
               className="w-full py-3 rounded-xl border border-[#e8dcc8] bg-white text-sm text-[#7a5c47] hover:bg-rose-50 hover:border-rose-300 transition flex items-center justify-center gap-1.5"

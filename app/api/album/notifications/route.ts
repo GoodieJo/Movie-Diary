@@ -1,12 +1,16 @@
-export const runtime = "edge";
+import { requireSession, privateApiJson } from "@/lib/auth-guard";
 
-import { NextRequest, NextResponse } from "next/server";
+
+import { NextRequest } from "next/server";
 import { getDb } from "@/lib/db-adapter";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export async function GET(_: NextRequest) {
   const db = await getDb();
-  if (!db) return NextResponse.json({ error: "DB unavailable" }, { status: 503 });
+  const denied = await requireSession(_, db); if (denied) return denied;
+
+  
+  if (!db) return privateApiJson({ error: "DB unavailable" }, { status: 503 });
 
   // Get latest 20 comments with their photo's image_url
   const comments = await db.query(`
@@ -24,5 +28,5 @@ export async function GET(_: NextRequest) {
     LIMIT 20
   `);
 
-  return NextResponse.json({ data: comments });
+  return privateApiJson({ data: comments });
 }

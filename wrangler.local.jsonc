@@ -1,0 +1,30 @@
+{
+  "name": "movie-diary-local-only",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "nodejs_compat_populate_process_env"
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "workers_dev": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "movie-diary-local-only",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "migrations_dir": "database/migrations",
+      "remote": false
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "PHOTOS_BUCKET",
+      "bucket_name": "movie-diary-local-only",
+      "remote": false
+    }
+  ]
+}

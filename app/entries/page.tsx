@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import type { DiaryEntry } from "@/types";
 import { motion } from "framer-motion";
 import { Search, SlidersHorizontal, X } from "lucide-react";
@@ -18,13 +18,15 @@ const SORTS  = [
 
 export default function EntriesPage() {
   const { filters, setFilters, resetFilters } = useDiaryStore();
-  const [page, setPage] = useState(1);
-  const { data, loading } = useEntries(filters, page);
+  const [searchText, setSearchText] = useState(filters.search);
+  const key = JSON.stringify(filters);
+  const [paging, setPaging] = useState({ key, page: 1 });
+  const page = paging.key === key ? paging.page : 1;
+  const { data, loading, error, refetch } = useEntries(filters, page);
   const [showFilters, setShowFilters] = useState(false);
   const [items, setItems] = useState<DiaryEntry[]>([]);
 
-  // Reset to the first page whenever filters change
-  useEffect(() => { setPage(1); }, [filters.search, filters.genre, filters.year, filters.sort]);
+  useEffect(() => { const t = setTimeout(() => { if (searchText !== filters.search) setFilters({ search: searchText }); }, 350); return () => clearTimeout(t); }, [searchText, filters.search, setFilters]);
 
   // Append each fetched page (page 1 replaces the list)
   useEffect(() => {
@@ -34,19 +36,6 @@ export default function EntriesPage() {
 
   const hasMore = !!data && items.length < data.total;
   const initialLoading = loading && page === 1;
-
-  // Infinite scroll: load the next page when the sentinel nears the viewport
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || !hasMore || loading) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) setPage(p => p + 1); },
-      { rootMargin: "300px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [hasMore, loading, items.length]);
 
   const hasActiveFilters = !!(filters.genre || filters.year || filters.search || filters.sort !== "newest");
 
@@ -64,8 +53,8 @@ export default function EntriesPage() {
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9e7a60]" />
           <input
             type="text"
-            value={filters.search}
-            onChange={e => setFilters({ search: e.target.value })}
+            value={searchText}
+            onChange={e => setSearchText(e.target.value)}
             placeholder="Search movies…"
             className="w-full pl-9 pr-4 py-2.5 bg-white border border-[#e8dcc8] rounded-xl text-sm text-[#3d2b1f] placeholder:text-[#b8a090] focus:outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 transition"
           />
@@ -150,7 +139,7 @@ export default function EntriesPage() {
           </div>
 
           {hasActiveFilters && (
-            <button onClick={resetFilters} className="flex items-center gap-1 text-xs text-rose-500 hover:text-rose-700">
+            <button onClick={() => { setSearchText(""); resetFilters(); }} className="flex items-center gap-1 text-xs text-rose-500 hover:text-rose-700">
               <X size={12} /> Clear all filters
             </button>
           )}
@@ -171,6 +160,8 @@ export default function EntriesPage() {
             </div>
           ))}
         </div>
+      ) : error ? (
+        <div role="alert" className="text-center py-8">Could not load your diary. Your entries are safe.<br/><button onClick={refetch} className="mt-3 text-rose-600 underline">Try again</button></div>
       ) : data?.total === 0 ? (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-center py-16">
           <div className="text-5xl mb-4">📖</div>
@@ -195,9 +186,7 @@ export default function EntriesPage() {
             <EntryCard key={entry.id} entry={entry} index={i % 20} />
           ))}
           {hasMore && (
-            <div ref={sentinelRef} className="py-6 text-center handwriting text-rose-400 text-lg animate-pulse">
-              turning the page… 💕
-            </div>
+            <button disabled={loading} onClick={() => setPaging({ key, page: page + 1 })} className="w-full py-3 rounded-xl border border-[#e8dcc8] bg-white text-sm text-[#7a5c47] disabled:opacity-60">{loading ? "Loading..." : "Load more entries"}</button>
           )}
         </div>
       )}

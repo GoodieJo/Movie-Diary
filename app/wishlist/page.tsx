@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { motion, AnimatePresence } from "framer-motion";
@@ -35,6 +35,7 @@ export default function WishlistPage() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const saveLock=useRef(false),requestToken=useRef<string|null>(null),deleteLock=useRef(new Set<number>());
 
   const [addedBy, setAddedBy] = useState<"1" | "2">(
     typeof window !== "undefined" && localStorage.getItem(AUTHOR_KEY) === "2" ? "2" : "1"
@@ -48,9 +49,10 @@ export default function WishlistPage() {
     setLoading(true);
     try {
       const res = await fetch("/api/wishlist");
+      if(!res.ok)throw new Error("Could not load wishlist");
       const data = await res.json() as { items?: WishlistItem[] };
       setItems(data.items ?? []);
-    } finally {
+    } catch{toast({title:"Wishlist unavailable",description:"Please retry.",variant:"destructive"});} finally {
       setLoading(false);
     }
   }
@@ -63,13 +65,14 @@ export default function WishlistPage() {
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) return;
-    setSaving(true);
+    if (!title.trim()||saveLock.current) return;
+    saveLock.current=true;requestToken.current??=crypto.randomUUID();setSaving(true);
     try {
       const res = await fetch("/api/wishlist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          request_id:requestToken.current,
           added_by: addedBy,
           title: title.trim(),
           poster_url: posterUrl.trim() || undefined,
@@ -80,22 +83,23 @@ export default function WishlistPage() {
       if (!res.ok) throw new Error("Failed to save");
 
       toast({ title: "Added to the wishlist! 🌙✨", description: `"${title.trim()}" is on the list.` });
-      resetForm();
+      requestToken.current=null;resetForm();
       setShowForm(false);
       loadItems();
     } catch (err) {
       console.error(err);
       toast({ title: "Couldn't add it", description: "Please try again.", variant: "destructive" });
     } finally {
-      setSaving(false);
+      saveLock.current=false;setSaving(false);
     }
   }
 
-  async function handleDelete(item: WishlistItem) {
-    if (!confirm(`Remove "${item.title}" from the wishlist?`)) return;
-    setItems(prev => prev.filter(i => i.id !== item.id));
-    await fetch(`/api/wishlist/${item.id}`, { method: "DELETE" });
-    toast({ title: "Removed from wishlist" });
+  async function handleDelete(item:WishlistItem){
+    if(deleteLock.current.has(item.id)||!confirm('Remove "'+item.title+'" from the wishlist?'))return;
+    deleteLock.current.add(item.id);
+    try{const res=await fetch("/api/wishlist/"+item.id,{method:"DELETE"});if(!res.ok)throw new Error();setItems(prev=>prev.filter(i=>i.id!==item.id));toast({title:"Removed from wishlist"});}
+    catch{toast({title:"Wishlist item was not removed",description:"Please retry.",variant:"destructive"});}
+    finally{deleteLock.current.delete(item.id);}
   }
 
   function watchedHref(item: WishlistItem) {

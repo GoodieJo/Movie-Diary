@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
-import { Suspense, useState } from "react";
+import { Suspense, useState, useRef, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { useForm, useFieldArray, Controller } from "react-hook-form";
@@ -32,13 +32,13 @@ const schema = z.object({
   watched_date:       z.string().optional(),
   poster_url:         z.string().optional(),
   genre:              z.string().optional(),
-  runtime:            z.preprocess((v) => (v === null || v === "" ? undefined : v), z.number().optional()),
+  runtime:            z.number().int().min(1).max(100000).optional(),
   overview:           z.string().optional(),
   start_time:         z.string().optional(),
   end_time:           z.string().optional(),
   episodes:           z.array(episodeSchema).optional(),
-  your_rating:        z.preprocess((v) => (v === null || v === "" ? undefined : v), z.number().min(1).max(10).optional()),
-  partner_rating:     z.preprocess((v) => (v === null || v === "" ? undefined : v), z.number().min(1).max(10).optional()),
+  your_rating:        z.number().int().min(1).max(10).optional(),
+  partner_rating:     z.number().int().min(1).max(10).optional(),
   favorite_scene:     z.string().optional(),
   favorite_character: z.string().optional(),
   best_quote:         z.string().optional(),
@@ -109,8 +109,11 @@ function AddEntryForm() {
   const { settings } = useSettings();
 
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
-  const today = new Date().toISOString().split("T")[0];
-  const { register, control, setValue, watch, getValues, formState: { errors } } = useForm<FormData>({
+  const [photosPending,setPhotosPending]=useState(false),[saving,setSaving]=useState(false);
+  const saveLock=useRef(false),saveRequest=useRef<string|null>(null);
+  const now = new Date();
+  const today = [now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
+  const { register, control, setValue, watch, getValues, reset, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: {
       added_by: typeof window !== "undefined" && localStorage.getItem(AUTHOR_KEY) === "2" ? "2" : "1",
@@ -124,7 +127,31 @@ function AddEntryForm() {
     },
   });
 
-  const { fields: episodeFields, append: appendEpisode, remove: removeEpisode } = useFieldArray({
+  const draftKey = "movie-diary-draft-v1:"+ (wishlistId || "new");
+  const draftReady=useRef(false);
+  const [draftRestored,setDraftRestored]=useState(false);
+  useEffect(()=>{
+    try {
+      const raw=sessionStorage.getItem(draftKey);
+      if(raw){const draft=JSON.parse(raw) as {form?:FormData;urls?:string[];step?:number;request?:string|null};
+        if(draft.form && typeof draft.form.title==="string"){
+          reset(draft.form); if(Array.isArray(draft.urls))setPhotoUrls(draft.urls.filter(v=>typeof v==="string").slice(0,6));
+          if(Number.isInteger(draft.step))setStep(Math.max(0,Math.min(4,draft.step!)));
+          saveRequest.current=typeof draft.request==="string"?draft.request:null;setDraftRestored(true);
+        }
+      }
+    }catch{}
+    draftReady.current=true;
+  },[draftKey,reset]);
+  const draftForm=watch();
+  useEffect(()=>{
+    if(!draftReady.current||saving)return;
+    const t=setTimeout(()=>{try{
+      if(draftForm.title?.trim()||photoUrls.length)sessionStorage.setItem(draftKey,JSON.stringify({form:draftForm,urls:photoUrls,step,request:saveRequest.current}));
+    }catch{}},400);
+    return()=>clearTimeout(t);
+  },[JSON.stringify(draftForm),photoUrls,step,draftKey,saving]);
+    const { fields: episodeFields, append: appendEpisode, remove: removeEpisode } = useFieldArray({
     control, name: "episodes",
   });
 
@@ -134,45 +161,17 @@ function AddEntryForm() {
   const watchedEpisodes = watch("episodes");
 
   async function onSubmit(data: FormData) {
+    if(saveLock.current||photosPending)return;
+    const validated=schema.safeParse(data);if(!validated.success){toast({title:"Check your details",description:"Complete the required movie or series details before saving.",variant:"destructive"});return;}
+    saveLock.current=true;setSaving(true);saveRequest.current??=crypto.randomUUID();
     try {
-      const res = await fetch("/api/entries", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json() as { error?: unknown };
-        throw new Error(JSON.stringify(errData.error));
-      }
-
-      const { data: entry } = await res.json() as { data: { id: number } };
-
-// Save uploaded photos linked to this entry
-if (photoUrls.length > 0) {
-  await Promise.all(photoUrls.map(url =>
-    fetch("/api/upload", {
-      method: "POST",
-      body: (() => {
-        const fd = new FormData();
-        fd.append("entry_id", String(entry.id));
-        fd.append("existing_url", url);
-        return fd;
-      })(),
-    })
-  ));
-}
-
-if (wishlistId) {
-  await fetch(`/api/wishlist/${wishlistId}`, { method: "DELETE" }).catch(() => {});
-}
-
-toast({ title: "Memory saved! 💕", description: `"${data.title}" added to your diary.` });
-router.push(`/entries/${entry.id}`);
-    } catch (e) {
-      console.error("Save failed:", e);
-      toast({ title: "Couldn't save", description: String(e), variant: "destructive" });
-    }
+      const payload={...validated.data,request_id:saveRequest.current,photo_urls:photoUrls,...(wishlistId&&/^\d+$/.test(wishlistId)?{wishlist_id:Number(wishlistId)}:{})};
+      const res=await fetch("/api/entries",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const result=await res.json() as {data?:{id:number};error?:unknown};
+      if(!res.ok||!result.data||!Number.isSafeInteger(result.data.id))throw new Error(typeof result.error==="string"?result.error:"Check the entry details and retry. No partial entry will be saved.");
+      try{sessionStorage.removeItem(draftKey);}catch{};draftReady.current=false;toast({title:"Memory saved!",description:data.title+" added to your diary."});router.push("/entries/"+result.data.id);
+    }catch(error){toast({title:"Could not confirm the save",description:error instanceof Error?error.message:"Please retry the same entry.",variant:"destructive"});}
+    finally{saveLock.current=false;setSaving(false);}
   }
 
   const canNext = step === 0
@@ -190,13 +189,14 @@ router.push(`/entries/${entry.id}`);
         <p className="handwriting text-rose-400 text-lg mt-1">add a new memory together 💕</p>
       </motion.div>
 
+      {draftRestored && <p className="text-sm text-center text-[#7a5c47] mb-4">Unsaved draft restored from this tab.</p>}
       {/* Step indicators */}
       <div className="flex items-center justify-center gap-2 mb-8">
         {STEPS.map((s, i) => (
           <button
             key={s.id}
             type="button"
-            onClick={() => i < step && setStep(i)}
+            disabled={saving} onClick={() => !saving&&i < step && setStep(i)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
               i === step
                 ? "bg-rose-400 text-white shadow-sm"
@@ -211,6 +211,13 @@ router.push(`/entries/${entry.id}`);
         ))}
       </div>
 
+      <div hidden={step!==4} className="mb-5">            <div className="diary-card p-5 space-y-5">
+              <h2 className="font-display text-xl font-semibold text-[#3d2b1f]">📸 Photos</h2>
+              <p className="text-sm text-[#9e7a60]">Add couple selfies, snacks, tickets — whatever captures the night!</p>
+              <PhotoUpload onChange={setPhotoUrls} onPendingChange={setPhotosPending} disabled={saving} />
+            </div>
+
+</div>
       <AnimatePresence mode="wait">
 
         {/* STEP 0 — Movie Details */}
@@ -316,7 +323,7 @@ router.push(`/entries/${entry.id}`);
                 <FormField label={mediaType === "series" ? "Runtime per Episode (min)" : "Runtime (min)"}>
                   <Input
                     type="number"
-                    {...register("runtime", { valueAsNumber: true })}
+                    {...register("runtime", { setValueAs: (v) => v === "" ? undefined : Number(v) })}
                     placeholder="120"
                   />
                 </FormField>
@@ -508,12 +515,6 @@ router.push(`/entries/${entry.id}`);
         {/* STEP 4 — Photos */}
         {step === 4 && (
           <motion.div key="photos" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -30 }} className="space-y-5">
-            <div className="diary-card p-5 space-y-5">
-              <h2 className="font-display text-xl font-semibold text-[#3d2b1f]">📸 Photos</h2>
-              <p className="text-sm text-[#9e7a60]">Add couple selfies, snacks, tickets — whatever captures the night!</p>
-              <PhotoUpload onChange={setPhotoUrls} />
-            </div>
-
             <div className="diary-card p-5 bg-[#fdf5e8]">
               <h3 className="font-display font-semibold text-[#3d2b1f] mb-3">Ready to save? ✨</h3>
               <div className="space-y-1 text-sm text-[#7a5c47]">
@@ -535,7 +536,7 @@ router.push(`/entries/${entry.id}`);
       <div className="flex items-center justify-between mt-6">
         <button
           type="button"
-          onClick={() => step > 0 ? setStep(s => s - 1) : router.back()}
+          disabled={saving||photosPending} onClick={() => step > 0 ? setStep(s => s - 1) : router.back()}
           className="flex items-center gap-1.5 px-4 py-2.5 bg-[#f5ede4] hover:bg-[#ead8c8] text-[#3d2b1f] rounded-xl text-sm font-medium transition-colors border border-[#e8dcc8]"
         >
           <ChevronLeft size={16} /> {step === 0 ? "Cancel" : "Back"}
@@ -553,10 +554,10 @@ router.push(`/entries/${entry.id}`);
         ) : (
           <button
             type="button"
-            onClick={() => onSubmit(getValues() as FormData)}
+            disabled={saving||photosPending} onClick={() => onSubmit(getValues() as FormData)}
             className="flex items-center gap-1.5 px-5 py-2.5 bg-rose-400 hover:bg-rose-500 text-white rounded-xl text-sm font-medium transition-colors shadow-sm"
           >
-            💕 Save Memory
+            💕 {saving?"Saving…":photosPending?"Resolve photo uploads":"Save Memory"}
           </button>
         )}
       </div>

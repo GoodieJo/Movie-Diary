@@ -1,37 +1,38 @@
-export const runtime = "edge";
 
-import { NextRequest, NextResponse } from "next/server";
-import { verifyPassword, getExpectedSessionToken, SESSION_COOKIE } from "@/lib/auth";
+
+import { NextRequest } from "next/server";
+import { verifyPassword, createSession, reserveLoginAttempt, cleanupAuth, SESSION_COOKIE, SESSION_MAX_AGE } from "@/lib/auth";
+import { assertMutationOrigin, privateJson, readBoundedJson } from "@/lib/auth-guard";
+import { trustedClientIp } from "@/lib/auth-client-ip";
+import { getDb } from "@/lib/db-adapter";
 
 export async function POST(request: NextRequest) {
-  let body: { password?: string };
+  const rejected = assertMutationOrigin(request);
+  if (rejected) return rejected;
+  let body: unknown;
+  try { body = await readBoundedJson(request, 4096); }
+  catch { return privateJson({ error: "Invalid request" }, 400); }
+  if (!body || typeof body !== "object" || !("password" in body) ||
+      typeof body.password !== "string" || !body.password || body.password.length > 1024) {
+    return privateJson({ error: "Password required" }, 400);
+  }
   try {
-    body = (await request.json()) as { password?: string };
-  } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-  }
-
-  if (!body.password) {
-    return NextResponse.json({ error: "Password required" }, { status: 400 });
-  }
-
-  const valid = await verifyPassword(body.password);
-  if (!valid) {
-    return NextResponse.json({ error: "Incorrect password" }, { status: 401 });
-  }
-
-  const token = await getExpectedSessionToken();
-  if (!token) {
-    return NextResponse.json({ error: "Server not configured" }, { status: 500 });
-  }
-
-  const response = NextResponse.json({ success: true });
-  response.cookies.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "strict",
-    maxAge: 60 * 60 * 24 * 30, // 30 days
-    path: "/",
-  });
-  return response;
+    const db = await getDb();
+    if (!db) return privateJson({ error: "Service unavailable" }, 503);
+    if (!await reserveLoginAttempt(db, await trustedClientIp(request))) {
+      const response = privateJson({ error: "Too many login attempts. Please try again later." }, 429);
+      response.headers.set("Retry-After", "900");
+      return response;
+    }
+    if (!await verifyPassword(body.password)) return privateJson({ error: "Incorrect password" }, 401);
+    const token = await createSession(db);
+    if (!token) return privateJson({ error: "Service unavailable" }, 503);
+    // Best-effort removal of expired metadata; do not fail a valid login.
+    await cleanupAuth(db).catch(() => {});
+    const response = privateJson({ success: true });
+    response.cookies.set(SESSION_COOKIE, token, {
+      httpOnly: true, secure: true, sameSite: "strict", maxAge: SESSION_MAX_AGE, path: "/",
+    });
+    return response;
+  } catch { return privateJson({ error: "Service unavailable" }, 503); }
 }

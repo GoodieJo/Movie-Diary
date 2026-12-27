@@ -1,7 +1,7 @@
 "use client";
-export const runtime = "edge";
 
-import { useEffect, useState } from "react";
+
+import { useEffect, useState,useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useForm, useFieldArray, Controller } from "react-hook-form";
 import { motion } from "framer-motion";
@@ -51,6 +51,7 @@ export default function EditEntryPage() {
   const [photos, setPhotos]   = useState<{ id: number; url: string; label?: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving]   = useState(false);
+  const saveLock=useRef(false),[photosPending,setPhotosPending]=useState(false);
 
   const { register, control, reset, watch, getValues } = useForm();
   const { fields: episodeFields, append: appendEpisode, remove: removeEpisode } = useFieldArray({
@@ -60,7 +61,7 @@ export default function EditEntryPage() {
   useEffect(() => {
     if (!id) return;
     fetch(`/api/entries/${id}`)
-      .then(r => r.json() as Promise<{ data: DiaryEntry }>)
+      .then(r => {if(!r.ok)throw new Error("Entry could not be loaded.");return r.json() as Promise<{data:DiaryEntry}>;})
       .then(d => {
         setEntry(d.data);
         setPhotos(d.data.photos ?? []);
@@ -93,11 +94,11 @@ export default function EditEntryPage() {
           runtime:            d.data.runtime ?? "",
         });
       })
-      .finally(() => setLoading(false));
+      .catch(()=>setEntry(null)).finally(() => setLoading(false));
   }, [id, reset]);
 
   async function handleSave() {
-    setSaving(true);
+    if(saveLock.current||photosPending)return;saveLock.current=true;setSaving(true);
     try {
       const values = getValues();
       // Episodes only apply to series entries — a movie entry has no `episodes`
@@ -107,25 +108,23 @@ export default function EditEntryPage() {
       const res = await fetch(`/api/entries/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({...values,expected_version:(entry as DiaryEntry & {edit_version?:number})?.edit_version}),
       });
       if (!res.ok) {
         const errData = await res.json();
-        console.error("Save error:", errData);
-        throw new Error("Failed to save");
+        throw new Error(typeof errData.error==="string"?errData.error:"Check the entry details and try again.");
       }
       toast({ title: "Saved! 💕", description: "Your memory has been updated." });
       router.push(`/entries/${id}`);
     } catch (e) {
       toast({ title: "Save failed", description: String(e), variant: "destructive" });
     } finally {
-      setSaving(false);
+      saveLock.current=false;setSaving(false);
     }
   }
 
   async function handleDeletePhoto(photoId: number) {
-    await fetch(`/api/photos/${photoId}`, { method: "DELETE" });
-    setPhotos(prev => prev.filter(p => p.id !== photoId));
+    try{const res=await fetch("/api/photos/"+photoId,{method:"DELETE"});if(!res.ok)throw new Error();setPhotos(prev=>prev.filter(p=>p.id!==photoId));}catch{toast({title:"Photo not removed",description:"Please try again.",variant:"destructive"});}
   }
 
   const watchedPoster = watch("poster_url");
@@ -358,7 +357,8 @@ export default function EditEntryPage() {
 
         <PhotoUpload
           entryId={Number(id)}
-          onUploaded={(photo) => setPhotos(prev => [...prev, photo])}
+          onUploaded={(photo) => setPhotos(prev => prev.some(p=>p.id===photo.id)?prev:[...prev,photo])}
+          onPendingChange={setPhotosPending} disabled={saving}
         />
       </div>
 
@@ -373,7 +373,7 @@ export default function EditEntryPage() {
         <button
           type="button"
           onClick={handleSave}
-          disabled={saving}
+          disabled={saving||photosPending}
           className="flex-1 py-3 bg-rose-400 hover:bg-rose-500 text-white rounded-xl text-sm font-medium transition-colors shadow-sm disabled:opacity-70"
         >
           {saving ? "Saving…" : "Save Changes 💕"}

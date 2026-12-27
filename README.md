@@ -1,270 +1,36 @@
-# 🎬 Movie Diary
-
-> Our story, one movie at a time.
-
-A private, password-protected digital diary for two people to record memories of movies they've watched together. Built with Next.js 15, deployed on Cloudflare Pages, backed by D1 (SQLite) and R2 (photo storage).
-
----
-
-## ✨ Features
-
-- **🔒 Private diary cover** — a beautiful animated lock screen with floating particles, a daily quote, and a password-protected diary book. Only people who know the secret can enter.
-- **📝 5-step entry form** — movie details, ratings, memories, mood, and photos
-- **⭐ 10-point rating system** — rate together out of 10, with average shown automatically
-- **🖼️ Manual poster & photo support** — paste any poster image URL; upload couple selfies, snacks, tickets, and more (stored in Cloudflare R2)
-- **✏️ Full edit support** — update any field of an entry after saving, including poster, ratings, memories, mood, and photos (add/remove)
-- **📚 Scrapbook-style browsing** — search, filter by genre/year, sort by date or rating
-- **📅 Timeline view** — entries grouped by year and month
-- **📊 Statistics dashboard** — total movies, genre breakdown, monthly activity, rating distribution, achievements/badges
-- **🎲 Random memory** — "Surprise Me" opens a random past entry
-- **🌸 Cozy scrapbook aesthetic** — cream/rose palette, handwriting fonts, paper textures, smooth Framer Motion animations
-- **📱 Fully responsive** — works great on mobile, tablet, and desktop
-
----
-
-## 🧱 Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Framework | Next.js 15 (App Router, TypeScript) |
-| Styling | Tailwind CSS, custom scrapbook theme |
-| Animation | Framer Motion |
-| Forms | React Hook Form + Zod |
-| State | Zustand |
-| Charts | Recharts |
-| Database | Cloudflare D1 (SQLite) — with local SQLite fallback via `@libsql/client` for dev |
-| File storage | Cloudflare R2 |
-| Hosting | Cloudflare Pages (Edge Runtime) |
-| Auth | Custom password gate — PBKDF2-SHA256 (Web Crypto API), HttpOnly session cookie |
-
----
-
-## 🔐 Authentication Model
-
-This is **not** a multi-user login system — it's a single shared secret for two people.
-
-- The diary password is **never stored in plaintext** anywhere, including code, env files, or the database.
-- A **PBKDF2-SHA256 hash** (100,000 iterations) of the password is stored as `DIARY_PASSWORD_HASH`.
-- On successful login, a **deterministic session token** (SHA-256 derived from the hash) is set as an `HttpOnly`, `Secure`, `SameSite=Strict` cookie, valid for 30 days.
-- `middleware.ts` protects every route except the cover page (`/`) and the login/logout API routes — unauthenticated visitors are redirected to the cover.
-
----
-
-## 📁 Project Structure
-
-```
-movie-diary/
-├── middleware.ts             # Route protection (must stay at project root)
-├── lib/
-│   ├── auth.ts                # Password hashing & session verification (Web Crypto)
-│   ├── db-adapter.ts          # D1 (edge) + local SQLite (dev) adapter
-│   └── utils.ts                # Date formatting, mood/location emoji helpers
-├── app/
-│   ├── page.tsx                # 🔒 Diary cover / password gate
-│   ├── home/page.tsx           # Diary home (Add / Browse / Stats / Surprise Me)
-│   ├── add/page.tsx            # 5-step "new entry" form
-│   ├── entries/
-│   │   ├── page.tsx             # Browse diary (search/filter/sort)
-│   │   └── [id]/
-│   │       ├── page.tsx          # Entry detail (scrapbook view + photo lightbox)
-│   │       └── edit/page.tsx     # Edit entry (incl. photo management)
-│   ├── timeline/page.tsx       # Year/month timeline
-│   ├── stats/page.tsx          # Charts + achievements
-│   └── api/
-│       ├── auth/
-│       │   ├── login/route.ts   # Verify password, set session cookie
-│       │   └── logout/route.ts  # Clear session cookie
-│       ├── entries/
-│       │   ├── route.ts          # GET (list), POST (create)
-│       │   └── [id]/route.ts     # GET, PUT (update), DELETE
-│       ├── photos/[id]/route.ts # DELETE a single photo
-│       ├── upload/route.ts      # Upload photo to R2 + link to entry
-│       ├── stats/route.ts       # Aggregated statistics
-│       └── random/route.ts      # Random entry
-├── components/
-│   ├── auth/
-│   │   ├── DiaryBook.tsx        # Animated diary cover/book + password form
-│   │   └── FloatingParticles.tsx
-│   ├── diary/
-│   │   ├── EntryCard.tsx
-│   │   ├── StarRating.tsx        # 10-point rating component
-│   │   ├── MoodPicker.tsx
-│   │   ├── PhotoUpload.tsx
-│   │   └── PhotoGrid.tsx         # Photo lightbox + delete
-│   └── layout/Navbar.tsx
-├── database/
-│   ├── migrations/
-│   │   ├── 0001_initial_schema.sql
-│   │   └── 0002_update_rating_max.sql   # Upgrades ratings to 1–10
-│   └── seed.sql                  # 10 demo entries
-├── scripts/
-│   └── hash-password.mjs        # Generate DIARY_PASSWORD_HASH
-└── wrangler.toml                 # Cloudflare bindings (D1, R2)
-```
-
----
-
-## 🚀 Local Development Setup
-
-### 1. Install dependencies
-
-```bash
-npm install
-```
-
-### 2. Set your diary password
-
-Generate a hash for your shared secret password:
-
-```bash
-node scripts/hash-password.mjs "your-secret-password"
-```
-
-This prints a hash in the format `iterations:saltHex:hashHex`. Copy it.
-
-### 3. Create `.env.local`
-
-```bash
-cp .env.example .env.local
-```
-
-Edit `.env.local`:
-
-```env
-DIARY_PASSWORD_HASH=100000:your_salt_hex:your_hash_hex
-```
-
-> No TMDb key is needed — movie posters are added manually via URL.
-
-### 4. Run the dev server
-
-```bash
-npm run dev
-```
-
-This automatically seeds a local SQLite database (`.local-db/movie-diary.db`) with 10 demo entries on first run.
-
-Open [http://localhost:3000](http://localhost:3000) — you'll see the diary cover. Click the book and enter your password to continue.
-
----
-
-## ☁️ Cloudflare Deployment
-
-### 1. Create the D1 database
-
-```bash
-wrangler d1 create movie-diary-db
-```
-
-Copy the printed `database_id` into `wrangler.toml`:
-
-```toml
-[[d1_databases]]
-binding = "DB"
-database_name = "movie-diary-db"
-database_id = "PASTE_YOUR_ID_HERE"
-migrations_dir = "database/migrations"
-```
-
-### 2. Create the R2 bucket
-
-```bash
-wrangler r2 bucket create movie-diary-photos
-```
-
-Enable public access so uploaded photos render in the browser:
-
-```bash
-wrangler r2 bucket dev-url enable movie-diary-photos
-```
-
-Copy the public `pub-xxxxxxxx.r2.dev` URL — update it in `app/api/upload/route.ts` where the R2 URL is constructed.
-
-### 3. Run migrations & seed data
-
-```bash
-wrangler d1 migrations apply movie-diary-db --remote
-wrangler d1 execute movie-diary-db --remote --file=database/seed.sql
-```
-
-### 4. Set the diary password secret
-
-```bash
-wrangler pages secret put DIARY_PASSWORD_HASH
-```
-
-Paste the **same hash** generated in local setup (Step 2 above).
-
-### 5. Connect to Cloudflare Pages (GitHub)
-
-In **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**:
-
-| Setting | Value |
-|---|---|
-| Framework preset | `Next.js` |
-| Build command | `npx @cloudflare/next-on-pages@1` |
-| Build output directory | `.vercel/output/static` |
-| Node.js version | `20` |
-
-### 6. Add bindings
-
-In **Settings → Bindings**:
-
-| Type | Variable name | Resource |
-|---|---|---|
-| D1 database | `DB` | `movie-diary-db` |
-| R2 bucket | `PHOTOS_BUCKET` | `movie-diary-photos` |
-
-### 7. Deploy
-
-Push to GitHub — Cloudflare Pages builds and deploys automatically. After adding bindings for the first time, retry the deployment once from the **Deployments** tab.
-
----
-
-## 🔧 NPM Scripts
-
-| Command | Description |
-|---|---|
-| `npm run dev` | Seed local DB (if empty) + start dev server |
-| `npm run build` | Production build |
-| `npm run seed:local` | Manually seed local SQLite DB |
-| `node scripts/hash-password.mjs "<pw>"` | Generate `DIARY_PASSWORD_HASH` |
-
----
-
-## 🗄️ Database Schema
-
-| Table | Purpose |
-|---|---|
-| `movies` | Title, poster URL, genre, runtime, overview |
-| `diary_entries` | Date watched, ratings (1–10), memories, mood, location, snacks |
-| `photos` | Photo URLs linked to a diary entry |
-
-Migration `0002_update_rating_max.sql` upgrades the `your_rating`/`partner_rating` CHECK constraints from 1–5 to 1–10 while preserving existing data.
-
----
-
-## 🐛 Troubleshooting
-
-**Locked out / forgot password?**
-Generate a new hash with `scripts/hash-password.mjs` and update both `.env.local` and the `DIARY_PASSWORD_HASH` Cloudflare secret (`wrangler pages secret put DIARY_PASSWORD_HASH`).
-
-**Photos not displaying after upload?**
-Ensure the R2 bucket has public access enabled (`wrangler r2 bucket dev-url enable movie-diary-photos`) and that the public URL in `app/api/upload/route.ts` matches your bucket's `pub-xxxx.r2.dev` domain.
-
-**"Database not available" errors?**
-Confirm the D1 binding is named exactly `DB` and migrations have been applied with `--remote`.
-
-**Middleware/build errors mentioning "edge runtime"?**
-`middleware.ts` must be at the **project root** (same level as `package.json`) with **no** `export const runtime` declaration — middleware is always edge by default.
-
-**Can bypass the password / navbar accessible without login?**
-Verify `middleware.ts` is at the project root and restart the dev server fully (`Ctrl+C` then `npm run dev`).
-
----
-
-## 📝 Notes
-
-- All dates are stored as `YYYY-MM-DD` strings.
-- The session cookie is a deterministic hash — no server-side session store needed.
-- Local dev uses a file-based SQLite database (`.local-db/`, gitignored) that mirrors the D1 schema automatically.
+# Movie Diary — local security and reliability candidate
+
+This is a separate local review copy. The existing production checkout and its Cloudflare resources have not been changed. The UI retains the original design; the visual mockup is a separate pending design decision.
+
+## Architecture
+- Next.js 16.5.3 (React 18 compatible), Zod 4.6.7, OpenNext Cloudflare adapter 1.21.2, Wrangler 4.177.0.
+- D1 stores movies, diary entries, episodes, photos metadata, album photos/comments, wishlist, settings, push subscriptions and security metadata. Existing record IDs remain stable.
+- R2 stores uploaded images. New uploads are bounded, content validated, retry-safe via immutable upload receipts. Removing diary/album metadata does not delete underlying R2 objects automatically. A safe private-media migration and orphan cleanup are separate operations; original image URLs are unchanged.
+- Shared password format stays unchanged. New sessions use a signed random token, a hashed session record, thirty-day expiry, revocation and per-IP/global login throttling. All private APIs enforce server-side session authorization and no-store response headers. Existing old cookies require login once.
+- D1 writes use atomic batch transactions with retry tokens for entry/episode/photo/wishlist operations; optimistic edit version prevents stale overwrite. Long series up to 2,000 episodes use a single JSON-backed insert instead of one SQL statement per episode. No existing series is automatically truncated.
+- Queries use fixed page bounds, indexed dates/stable ordering, compact timeline pages, debounced cancellation-aware search and a short private stats cache. Existing milestones remain. Time together uses recorded viewing times, movie-runtime fallback, and recorded episodes; unknown durations are not fabricated. Taste matching is ratings within one point.
+- Draft autosave is tab-scoped sessionStorage, cleared when locking/unlocking after a successful save; no private draft is sent to an external service. Manual entry remains; no new TMDB automatic entry integration.
+
+## Local review only
+Requires Node.js >=22.19 and package lockfile. Run from this clean copy, not the live project.
+1. npm ci --ignore-scripts
+2. Set an isolated synthetic password hash in .env.local for Next dev or .dev.vars for local Worker preview. Use scripts/hash-password.mjs to generate a hash; never reuse the live password for QA. Never commit secrets.
+3. npm run db:local (verified local-only D1 ID and R2 bucket in wrangler.local.jsonc; remote bindings disabled).
+4. npm run build:cf
+5. npm run preview:cf (local only) or npm run dev. Use localhost rather than 127.0.0.1 in the browser for the canonical origin.
+6. node --experimental-sqlite scripts/test-auth-security.mjs and node --experimental-sqlite scripts/test-safe-mutations.cjs.
+
+The production deployment, remote migration and remote seed scripts are deliberately disabled. The local example bindings are NOT production IDs.
+
+## Data-safe release checklist — do not run until the owner approves the correct account
+- Confirm the GitHub repository, Cloudflare account and live site. The user's current logged-in accounts are for a different project; do not push, deploy, switch profiles or issue remote DB operations there.
+- Verify the intended D1 database ID and PHOTOS_BUCKET binding from the existing deployment. Preserve the actual bucket and database and the current public domain/URLs.
+- Export the live D1 database to a private backup; verify it can be restored in an isolated test database. Record row counts per table, ID/reference integrity, image URL samples and R2 inventory. Record a recovery checkpoint before any write. Avoid exposing exports, hashes, personal notes or photos in logs or Git.
+- Review and dry-run only new 0008_auth_sessions.sql, 0009_safe_mutations.sql and 0010_query_indexes.sql against a copy of the current production schema/data. They are additive: no DROP, DELETE of historical records or rebuilding old tables. Don't reapply old migrations or run seed scripts on real data. Preserve all unrecognized rows.
+- Stage the Workers adapter as a separate protected staging environment with copied synthetic/authorized backup data and correctly scoped secrets. Verify actual origin/cookies, D1 bindings and R2 image URLs, link continuity, uploads, settings, comments, wishlist, long series, all existing routes and backups.
+- Compare pre/post data counts and constraints; validate no orphan references, no lost episode/photo associations. Verify the exact production domain and account before switching traffic. Retain the prior Pages deployment and recovery/export checkpoint for rollback.
+- Do not assume public R2 image URLs are private. Plan the separate authenticated media proxy migration with verified mapping and safe rollback before changing bucket visibility. The current candidate deliberately keeps old links working.
+
+
+## Existing Pages deployment
+A tested compatibility packaging step (`npm run build:pages`) packages the Next/OpenNext Worker and static assets for Pages advanced mode, keeping the original Pages origin, encrypted password and notification settings, and existing production D1/R2 bindings. This is a compatibility integration rather than OpenNext's standard Workers deployment. Verify it in local Pages and then via a preview before any production rollout. Pages auto-build must use `npm run build:pages`, Node 22.22.0 and output `.vercel/output/static`. Do not connect preview to the real diary or add secrets to Git. New migrations must be applied separately only after backup/restore verification; this build does not migrate the database.

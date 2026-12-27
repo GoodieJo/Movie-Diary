@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Upload, Star, Loader2, ImagePlus } from "lucide-react";
 import { useSettings } from "./useSettings";
@@ -15,6 +15,9 @@ interface Props {
 interface Preview {
   file:     File;
   localUrl: string;
+  requestId:string;
+  uploaded?:{image_url:string;r2_key:string;id:string};
+  error?:string;
 }
 
 export function AddMemoryModal({ onClose, onSaved }: Props) {
@@ -27,6 +30,10 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
   const [progress, setProgress]   = useState(0);
   const [error, setError]         = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const working=useRef(false),current=useRef<Preview[]>([]);
+  useEffect(()=>{current.current=previews;},[previews]);
+  useEffect(()=>()=>{for(const p of current.current)URL.revokeObjectURL(p.localUrl);},[]);
+  function close(){if(!working.current)onClose();}
 
   const savedAuthor = typeof window !== "undefined" ? localStorage.getItem(AUTHOR_KEY) : null;
   const [addedBy, setAddedBy] = useState<"1" | "2">(savedAuthor === "2" ? "2" : "1");
@@ -36,67 +43,41 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
     localStorage.setItem(AUTHOR_KEY, a);
   }
 
-  function handleFiles(files: FileList) {
-    const allowed = ["image/jpeg", "image/png", "image/webp"];
-    const valid   = Array.from(files).filter(f =>
-      allowed.includes(f.type) && f.size <= 10 * 1024 * 1024
-    );
-    if (valid.length !== files.length) {
-      setError("Some files were skipped. Only JPG, PNG, WEBP under 10 MB allowed.");
-    }
-    setPreviews(valid.map(file => ({ file, localUrl: URL.createObjectURL(file) })));
+  function handleFiles(files:FileList) {
+    if(working.current)return;
+    const allowed=["image/jpeg","image/png","image/webp"];
+    const valid=Array.from(files).filter(f=>allowed.includes(f.type)&&f.size>0&&f.size<=10*1024*1024).slice(0,6-previews.length);
+    setError(valid.length!==files.length?"Some photos were skipped. Choose up to 6 JPG, PNG or WebP photos under 10 MB.":"");
+    setPreviews(prev=>[...prev,...valid.map(file=>({file,localUrl:URL.createObjectURL(file),requestId:crypto.randomUUID()}))]);
+    if(inputRef.current)inputRef.current.value="";
   }
-
-  function removePreview(i: number) {
-    setPreviews(prev => prev.filter((_, idx) => idx !== i));
+  function removePreview(i:number){
+    if(working.current)return;setPreviews(prev=>{const item=prev[i];if(item)URL.revokeObjectURL(item.localUrl);return prev.filter((_,idx)=>idx!==i);});
   }
-
-  async function handleSave() {
-    if (previews.length === 0) return;
-    setUploading(true);
-    setError("");
-
-    let lastSaved: AlbumPhoto | null = null;
-    const total = previews.length;
-
-    for (let i = 0; i < total; i++) {
-      const { file } = previews[i];
-      const formData = new FormData();
-      formData.append("file", file);
-
-      try {
-        // Step 1 — Upload to R2
-        const uploadRes  = await fetch("/api/album/upload", { method: "POST", body: formData });
-        if (!uploadRes.ok) throw new Error("Upload failed");
-        const uploaded   = await uploadRes.json() as { image_url: string; r2_key: string; id: string };
-
-        // Step 2 — Save to D1
-        const saveRes = await fetch("/api/album", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id:         uploaded.id,
-            image_url:  uploaded.image_url,
-            r2_key:     uploaded.r2_key,
-            caption:    caption || null,
-            taken_date: takenDate || null,
-            favorite:   favorite ? 1 : 0,
-            added_by:   addedBy,
-          }),
-        });
-        if (!saveRes.ok) throw new Error("Save failed");
-        const saved = (await saveRes.json() as { data: AlbumPhoto }).data;
-        lastSaved = saved;
-      } catch (e) {
-        setError(`Failed to upload photo ${i + 1}: ${String(e)}`);
-      }
-
-      setProgress(Math.round(((i + 1) / total) * 100));
+  async function handleSave(){
+    if(!previews.length||working.current)return;
+    working.current=true;setUploading(true);setError("");setProgress(0);
+    const remaining:Preview[]=[];let saved=0;
+    const total=previews.length;
+    for(const [i,item] of previews.entries()){
+      let uploaded=item.uploaded;
+      try{
+        if(!uploaded){
+          const fd=new FormData();fd.append("file",item.file);fd.append("request_id",item.requestId);
+          const uploadRes=await fetch("/api/album/upload",{method:"POST",body:fd});const result=await uploadRes.json() as {id?:string;image_url?:string;r2_key?:string;error?:string};
+          if(!uploadRes.ok||!result.id||!result.image_url||!result.r2_key)throw new Error(result.error||"Photo upload failed.");
+          uploaded={id:result.id,image_url:result.image_url,r2_key:result.r2_key};
+        }
+        const saveRes=await fetch("/api/album",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...uploaded,caption:caption||null,taken_date:takenDate||null,favorite:favorite?1:0,added_by:addedBy})});
+        const result=await saveRes.json() as {data?:AlbumPhoto;error?:string};
+        if(!saveRes.ok||!result.data?.id)throw new Error(typeof result.error==="string"?result.error:"Could not confirm photo details.");
+        saved++;URL.revokeObjectURL(item.localUrl);onSaved(result.data);
+      }catch(problem){remaining.push({...item,uploaded,error:problem instanceof Error?problem.message:"Upload failed."});}
+      setProgress(Math.round((i+1)/total*100));
     }
-
-    setUploading(false);
-    if (lastSaved) onSaved(lastSaved);
-    if (!error)    onClose();
+    current.current=remaining;setPreviews(remaining);working.current=false;setUploading(false);
+    if(remaining.length)setError((saved?saved+" saved. ":"")+remaining.length+" photo(s) need attention. Retry the remaining photos.");
+    else onClose();
   }
 
   return (
@@ -107,7 +88,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center p-0 sm:p-4"
-        onClick={onClose}
+        onClick={close}
       >
         <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
 
@@ -126,7 +107,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
 
           <div className="flex items-center justify-between mb-5">
             <h2 className="font-display text-xl font-semibold text-[#3d2b1f]">Add Memory 📸</h2>
-            <button onClick={onClose} className="p-1.5 rounded-full hover:bg-[#f0e6d2] transition-colors">
+            <button onClick={close} className="p-1.5 rounded-full hover:bg-[#f0e6d2] transition-colors">
               <X size={18} className="text-[#9e7a60]" />
             </button>
           </div>
@@ -134,7 +115,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
           {/* Drop zone */}
           {previews.length === 0 ? (
             <div
-              onClick={() => inputRef.current?.click()}
+              onClick={() => !uploading&&inputRef.current?.click()}
               onDrop={e => { e.preventDefault(); handleFiles(e.dataTransfer.files); }}
               onDragOver={e => e.preventDefault()}
               className="border-2 border-dashed border-[#e8dcc8] rounded-2xl p-10 text-center cursor-pointer hover:border-rose-300 hover:bg-rose-50/30 transition-colors mb-4"
@@ -157,10 +138,10 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
                 {previews.map((p, i) => (
                   <div key={i} className="relative aspect-square rounded-xl overflow-hidden bg-[#f0e6d2] group">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={p.localUrl} alt="" className="w-full h-full object-cover" />
+                    <img src={p.localUrl} alt="" className="w-full h-full object-cover" />{p.error&&<p role="alert" className="absolute inset-x-0 bottom-0 bg-rose-900/85 text-white text-xs p-1 break-words">{p.error}</p>}
                     <button
                       type="button"
-                      onClick={() => removePreview(i)}
+                      disabled={uploading} onClick={() => removePreview(i)}
                       className="absolute top-1 right-1 bg-white/90 rounded-full p-0.5 opacity-0 group-hover:opacity-100 transition-opacity shadow"
                     >
                       <X size={11} className="text-[#3d2b1f]" />
@@ -169,7 +150,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
                 ))}
                 <button
                   type="button"
-                  onClick={() => inputRef.current?.click()}
+                  onClick={() => !uploading&&inputRef.current?.click()}
                   className="aspect-square rounded-xl border-2 border-dashed border-[#e8dcc8] flex items-center justify-center hover:border-rose-300 transition-colors"
                 >
                   <Upload size={18} className="text-[#c99f7f]" />
@@ -200,7 +181,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
                     <button
                       key={a}
                       type="button"
-                      onClick={() => selectAddedBy(a)}
+                      disabled={uploading} onClick={() => selectAddedBy(a)}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
                         addedBy === a
                           ? a === "1"
@@ -222,7 +203,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
               </label>
               <input
                 type="text"
-                value={caption}
+                value={caption} disabled={uploading} maxLength={4000}
                 onChange={e => setCaption(e.target.value)}
                 placeholder="The sunset after our movie night…"
                 className="w-full px-3 py-2.5 bg-white border border-[#e8dcc8] rounded-xl text-sm text-[#3d2b1f] placeholder:text-[#b8a090] focus:outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 transition handwriting text-base"
@@ -235,7 +216,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
               </label>
               <input
                 type="date"
-                value={takenDate}
+                value={takenDate} disabled={uploading}
                 onChange={e => setTakenDate(e.target.value)}
                 className="w-full px-3 py-2.5 bg-white border border-[#e8dcc8] rounded-xl text-sm text-[#3d2b1f] focus:outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 transition"
               />
@@ -278,7 +259,7 @@ export function AddMemoryModal({ onClose, onSaved }: Props) {
           <div className="flex gap-3">
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               className="flex-1 py-3 bg-[#f5ede4] text-[#3d2b1f] rounded-xl text-sm font-medium border border-[#e8dcc8] hover:bg-[#ead8c8] transition-colors"
             >
               Cancel

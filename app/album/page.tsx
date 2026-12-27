@@ -1,5 +1,5 @@
 "use client";
-export const runtime = "edge";
+
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -10,6 +10,7 @@ import { AlbumLightbox }  from "@/components/album/AlbumLightbox";
 import { AddMemoryModal } from "@/components/album/AddMemoryModal";
 import { DeleteConfirm }  from "@/components/album/DeleteConfirm";
 import type { AlbumPhoto } from "@/components/album/types";
+import { toast } from "@/hooks/use-toast";
 import { FloatingParticles } from "@/components/auth/FloatingParticles";
 
 type Sort = "newest" | "oldest" | "favorites" | "random";
@@ -42,80 +43,60 @@ export default function AlbumPage() {
   const [deleting,     setDeleting]     = useState(false);
 
   const PAGE_SIZE = 24;
-  const loaderRef = useRef<HTMLDivElement>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loadError,setLoadError]=useState("");
+  const requestRef=useRef<AbortController|null>(null),seedRef=useRef<string|null>(null),addedDirty=useRef(false);
 
-  async function fetchPhotos(p: number, replace: boolean) {
-    if (p === 1) setLoading(true); else setLoadingMore(true);
 
-    const params = new URLSearchParams({
-      page:      String(p),
-      limit:     String(PAGE_SIZE),
-      sort,
-      favorites: favOnly ? "1" : "0",
-    });
-    if (search.trim()) params.set("search", search.trim());
-
-    try {
-      const res  = await fetch(`/api/album?${params}`);
-      const data = await res.json() as { items?: AlbumPhoto[]; total?: number };
-      const items = data.items ?? [];
-      const count = data.total ?? 0;
-      setTotal(count);
-      setPhotos(prev => replace ? items : [...prev, ...items]);
-      setHasMore(p * PAGE_SIZE < count);
-      setPage(p);
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
+  async function fetchPhotos(p:number,replace:boolean){
+    if(!replace&&requestRef.current)return;
+    requestRef.current?.abort();const controller=new AbortController();requestRef.current=controller;
+    setLoadError("");if(replace){setLoading(true);setLoadingMore(false);}else setLoadingMore(true);
+    seedRef.current??=crypto.randomUUID();
+    const params=new URLSearchParams({page:String(p),limit:String(PAGE_SIZE),sort,favorites:favOnly?"1":"0"});
+    if(sort==="random")params.set("seed",seedRef.current);
+    if(search.trim())params.set("search",search.trim().slice(0,160));
+    try{
+      const res=await fetch("/api/album?"+params,{cache:"no-store",signal:controller.signal});
+      const data=await res.json() as {items?:AlbumPhoto[];total?:number;pageSize?:number};
+      if(!res.ok||!Array.isArray(data.items)||typeof data.total!=="number")throw new Error("Album could not be loaded.");
+      if(controller.signal.aborted||requestRef.current!==controller)return;
+      setTotal(data.total);setPhotos(prev=>replace?data.items!:Array.from(new Map([...prev,...data.items!].map(photo=>[photo.id,photo])).values()));
+      setHasMore(p*(data.pageSize??PAGE_SIZE)<data.total);setPage(p);
+    }catch(problem){if(!controller.signal.aborted)setLoadError(problem instanceof Error?problem.message:"Album could not be loaded.");}
+    finally{if(requestRef.current===controller){requestRef.current=null;setLoading(false);setLoadingMore(false);}}
   }
-
-  // Debounced search
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => fetchPhotos(1, true), 350);
+  // Cancel stale reads immediately; request only after typing settles. Load more is explicit and bounded.
+  useEffect(()=>{
+    requestRef.current?.abort();requestRef.current=null;
+    setLoading(true);setLoadingMore(false);setLoadError("");setLightboxIdx(null);
+    const timer=setTimeout(()=>void fetchPhotos(1,true),350);
+    return()=>{clearTimeout(timer);requestRef.current?.abort();requestRef.current=null;};
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, sort, favOnly]);
+  },[search,sort,favOnly]);
 
-  // Infinite scroll observer
-  useEffect(() => {
-    if (!loaderRef.current) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting && hasMore && !loadingMore) {
-        fetchPhotos(page + 1, false);
-      }
-    }, { threshold: 0.1 });
-    observer.observe(loaderRef.current);
-    return () => observer.disconnect();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasMore, loadingMore, page]);
-
-  const handleToggleFavorite = useCallback(async (photo: AlbumPhoto) => {
-    const next = photo.favorite === 1 ? 0 : 1;
-    setPhotos(prev => prev.map(p => p.id === photo.id ? { ...p, favorite: next } : p));
-    await fetch(`/api/album/${photo.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ favorite: next }),
-    });
-  }, []);
-
-  async function handleDelete() {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    await fetch(`/api/album/${deleteTarget.id}`, { method: "DELETE" });
-    setPhotos(prev => prev.filter(p => p.id !== deleteTarget.id));
-    setTotal(t => t - 1);
-    if (lightboxIdx !== null) setLightboxIdx(null);
-    setDeleteTarget(null);
-    setDeleting(false);
+  const favoritePending=useRef(new Set<string>());
+  const handleToggleFavorite=useCallback(async(photo:AlbumPhoto)=>{
+    if(favoritePending.current.has(photo.id))return;favoritePending.current.add(photo.id);
+    try{const res=await fetch("/api/album/"+photo.id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({favorite:photo.favorite===1?0:1})});
+      const data=await res.json() as {data?:AlbumPhoto};if(!res.ok||!data.data)throw new Error();
+      setPhotos(prev=>prev.map(p=>p.id===photo.id?data.data!:p));
+    }catch{toast({title:"Favorite was not saved",description:"Please retry.",variant:"destructive"});}
+    finally{favoritePending.current.delete(photo.id);}
+  },[]);
+  async function handleDelete(){
+    if(!deleteTarget||deleting)return;setDeleting(true);
+    try{
+      const res=await fetch("/api/album/"+deleteTarget.id,{method:"DELETE"});if(!res.ok)throw new Error();
+      setPhotos(prev=>prev.filter(p=>p.id!==deleteTarget.id));setTotal(t=>Math.max(0,t-1));if(lightboxIdx!==null)setLightboxIdx(null);setDeleteTarget(null);
+    }catch{toast({title:"Photo was not removed",description:"Please retry.",variant:"destructive"});}
+    finally{setDeleting(false);}
   }
 
   async function handleSurprise() {
     const res = await fetch("/api/album/random");
-    if (!res.ok) return;
+    if (!res.ok){toast({title:"Could not find a memory",variant:"destructive"});return;}
     const data = await res.json() as { data: AlbumPhoto };
+    if(!data.data?.id)return;
     // Find or prepend surprise photo, then open it
     const existingIdx = photos.findIndex(p => p.id === data.data.id);
     if (existingIdx !== -1) {
@@ -127,12 +108,11 @@ export default function AlbumPage() {
   }
 
   function handleAdded(photo: AlbumPhoto) {
-    setPhotos(prev => [photo, ...prev]);
-    setTotal(t => t + 1);
-    setShowAdd(false);
+    addedDirty.current=true;
+    setPhotos(prev=>prev.some(p=>p.id===photo.id)?prev:[photo,...prev]);
   }
 
-  const isEmpty = !loading && (photos ?? []).length === 0;
+  const isEmpty = !loading && !loadError && photos.length === 0;
 
   return (
     <div className="relative min-h-screen">
@@ -228,7 +208,7 @@ export default function AlbumPage() {
                 } else {
                   // Photo not in current view — fetch and open it
                   fetch(`/api/album/${photoId}`)
-                    .then(r => r.json() as Promise<{ data: AlbumPhoto }>)
+                    .then(r=>{if(!r.ok)throw new Error();return r.json() as Promise<{data:AlbumPhoto}>;})
                     .then(d => {
                       setPhotos(prev => [d.data, ...prev]);
                       setLightboxIdx(0);
@@ -285,6 +265,7 @@ export default function AlbumPage() {
           )}
         </AnimatePresence>
 
+        {loadError&&<div role="alert" className="diary-card p-4 text-sm text-rose-700 mb-4">{loadError} <button className="underline ml-2" onClick={()=>void fetchPhotos(1,true)}>Retry album</button></div>}
         {/* Empty state */}
         {isEmpty && (
           <motion.div
@@ -344,20 +325,8 @@ export default function AlbumPage() {
           </div>
         )}
 
-        {/* Infinite scroll loader */}
-        <div ref={loaderRef} className="py-6 flex justify-center">
-          {loadingMore && (
-            <div className="flex gap-1">
-              {[0,1,2].map(i => (
-                <motion.div
-                  key={i}
-                  className="w-2 h-2 bg-rose-300 rounded-full"
-                  animate={{ y: [0, -6, 0] }}
-                  transition={{ duration: 0.6, delay: i * 0.15, repeat: Infinity }}
-                />
-              ))}
-            </div>
-          )}
+        <div className="py-6 flex justify-center">
+          {!loading&&hasMore&&<button type="button" disabled={loadingMore} onClick={()=>void fetchPhotos(page+1,false)} className="px-5 py-3 rounded-xl border border-[#e8dcc8] bg-white text-sm text-[#7a5c47] disabled:opacity-60">{loadingMore?"Loading…":"Load more memories"}</button>}
         </div>
       </div>
 
@@ -375,7 +344,7 @@ export default function AlbumPage() {
       {/* Add Memory modal */}
       {showAdd && (
         <AddMemoryModal
-          onClose={() => setShowAdd(false)}
+          onClose={()=>{setShowAdd(false);if(addedDirty.current){addedDirty.current=false;void fetchPhotos(1,true);}}}
           onSaved={handleAdded}
         />
       )}
@@ -393,3 +362,4 @@ export default function AlbumPage() {
     </div>
   );
 }
+

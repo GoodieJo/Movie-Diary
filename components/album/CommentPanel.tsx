@@ -47,6 +47,7 @@ export function CommentPanel({ photoId, onClose }: Props) {
   const [editContent, setEditContent] = useState("");
   const [submitting,  setSubmitting]  = useState(false);
   const [deleting,    setDeleting]    = useState<string | null>(null);
+  const [error,setError]=useState(""),submitLock=useRef(false);
 
   const savedAuthor = typeof window !== "undefined" ? localStorage.getItem(AUTHOR_KEY) : null;
   const [author, setAuthor] = useState<"1" | "2">(
@@ -61,8 +62,9 @@ export function CommentPanel({ photoId, onClose }: Props) {
 
   useEffect(() => {
     fetch(`/api/album/${photoId}/comments`)
-      .then(r => r.json() as Promise<{ data: Comment[] }>)
+      .then(r => {if(!r.ok)throw new Error();return r.json() as Promise<{data:Comment[]}>;})
       .then(d => setComments(d.data ?? []))
+      .catch(()=>setError("Comments could not be loaded."))
       .finally(() => setLoading(false));
   }, [photoId]);
 
@@ -72,8 +74,8 @@ export function CommentPanel({ photoId, onClose }: Props) {
   }
 
   async function handleSubmit() {
-    if (!content.trim() || submitting) return;
-    setSubmitting(true);
+    if (!content.trim() || submitLock.current) return;
+    submitLock.current=true;setSubmitting(true);setError("");
     try {
       const res = await fetch(`/api/album/${photoId}/comments`, {
         method: "POST",
@@ -86,17 +88,18 @@ export function CommentPanel({ photoId, onClose }: Props) {
         }),
       });
       const { data } = await res.json() as { data: Comment };
+      if(!res.ok||!data?.id)throw new Error("Comment could not be saved.");
       setComments(prev => [...prev, data]);
       setContent("");
       setReplyTo(null);
-    } finally {
-      setSubmitting(false);
+    } catch{setError("Comment could not be saved. Your text is still here; retry.");} finally {
+      submitLock.current=false;setSubmitting(false);
     }
   }
 
   async function handleEdit(comment: Comment) {
-    if (!editContent.trim() || submitting) return;
-    setSubmitting(true);
+    if (!editContent.trim() || submitLock.current) return;
+    submitLock.current=true;setSubmitting(true);setError("");
     try {
       const res = await fetch(`/api/album/${photoId}/comments/${comment.id}`, {
         method: "PATCH",
@@ -104,19 +107,20 @@ export function CommentPanel({ photoId, onClose }: Props) {
         body: JSON.stringify({ content: editContent.trim() }),
       });
       const { data } = await res.json() as { data: Comment };
+      if(!res.ok||!data?.id)throw new Error("Comment could not be saved.");
       setComments(prev => prev.map(c => c.id === data.id ? data : c));
       setEditTarget(null);
       setEditContent("");
-    } finally {
-      setSubmitting(false);
+    } catch{setError("Comment could not be saved. Your text is still here; retry.");} finally {
+      submitLock.current=false;setSubmitting(false);
     }
   }
 
-  async function handleDelete(comment: Comment) {
-    setDeleting(comment.id);
-    await fetch(`/api/album/${photoId}/comments/${comment.id}`, { method: "DELETE" });
-    setComments(prev => prev.filter(c => c.id !== comment.id && c.parent_id !== comment.id));
-    setDeleting(null);
+  async function handleDelete(comment:Comment){
+    if(deleting)return;setDeleting(comment.id);setError("");
+    try{const res=await fetch("/api/album/"+photoId+"/comments/"+comment.id,{method:"DELETE"});if(!res.ok)throw new Error();
+      setComments(prev=>prev.filter(c=>c.id!==comment.id).map(c=>c.parent_id===comment.id?{...c,parent_id:null}:c));
+    }catch{setError("Comment could not be removed. Retry.");}finally{setDeleting(null);}
   }
 
   // Thread: top-level + their replies
@@ -258,6 +262,7 @@ export function CommentPanel({ photoId, onClose }: Props) {
 
         {/* Comments list */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          {error&&<p role="alert" className="text-sm text-rose-700 px-3">{error}</p>}
           {loading ? (
             <div className="flex justify-center py-8">
               <Loader2 size={22} className="animate-spin text-rose-300" />
