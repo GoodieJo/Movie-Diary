@@ -89,6 +89,10 @@ globalThis.__movieDiaryIsolatedTestDb = db;
 const fakeDbUrl = "data:text/javascript," + encodeURIComponent("export async function getDb(){return globalThis.__movieDiaryIsolatedTestDb;}");
 const guardUrl = moduleUrl("lib/auth-guard.ts", { "next/server": nextServer, "./auth": authUrl, "./db-adapter": fakeDbUrl });
 const guard = await import(guardUrl);
+const resume = await import(moduleUrl("lib/cover-session.ts", { "./auth": authUrl, "./db-adapter": fakeDbUrl }));
+assert.equal(await resume.canResumeDiary(undefined), false);
+assert.equal(await resume.canResumeDiary("legacy-token"), false);
+
 const ipUrl="data:text/javascript,export async function trustedClientIp(){return null}";
 const routeImports = { "@/lib/auth-client-ip":ipUrl, "next/server": nextServer, "@/lib/auth": authUrl, "@/lib/auth-guard": guardUrl, "@/lib/db-adapter": fakeDbUrl };
 const login = await import(moduleUrl("app/api/auth/login/route.ts", routeImports));
@@ -107,12 +111,29 @@ const cookieHeader = response.headers.get("set-cookie");
 assert.match(cookieHeader, /HttpOnly/i);
 assert.match(cookieHeader, /Secure/i);
 assert.match(cookieHeader, /SameSite=Strict/i);
+assert.match(cookieHeader, /Max-Age=2592000/i);
+const expiry = Number(cookieHeader.split(";")[0].split(".")[2]);
+assert(expiry >= Math.floor(Date.now()/1000) + 2591990);
+const tokenForReopen = cookieHeader.split(";")[0].split("=")[1];
+assert.equal(await resume.canResumeDiary(tokenForReopen), true);
+assert.equal(await resume.canResumeDiary(tokenForReopen.slice(0,-1)+(tokenForReopen.endsWith("0")?"1":"0")), false);
+
 const cookie = cookieHeader.split(";")[0];
 const dataReq = new Request("https://diary.test/api/entries", { headers: { cookie } });
 assert.equal(await guard.requireSession(dataReq, db), null);
 assert.equal((await guard.requireSession(request("/api/entries", {}, cookie, "https://other.test"), db)).status, 403);
 assert.equal((await logout.POST(request("/api/auth/logout", {}, cookie))).status, 200);
 assert.equal((await guard.requireSession(dataReq, db)).status, 401);
+assert.equal(await resume.canResumeDiary(tokenForReopen), false); // do not reopen a revoked token
+const freshToken = await auth.createSession(db);
+assert.equal(await resume.canResumeDiary(freshToken), true);
+await db.execute("UPDATE auth_sessions SET expires_at=0");
+assert.equal(await resume.canResumeDiary(freshToken), false); // server expiry authoritative
+const good = globalThis.__movieDiaryIsolatedTestDb;
+globalThis.__movieDiaryIsolatedTestDb = null;
+assert.equal(await resume.canResumeDiary(tokenForReopen), false); // fail closed when DB unavailable
+globalThis.__movieDiaryIsolatedTestDb = good;
+
 raw.exec("CREATE TABLE push_subscriptions(id TEXT PRIMARY KEY, person TEXT NOT NULL, endpoint TEXT UNIQUE, p256dh TEXT, auth TEXT)");
 const zod = pathToFileURL(require.resolve("zod")).href;
 const subscriptions = await import(moduleUrl("app/api/push/subscribe/route.ts", { ...routeImports, zod, "@/lib/push-validation": pushUrl }));

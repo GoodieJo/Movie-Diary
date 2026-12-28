@@ -1,17 +1,15 @@
-"use client";
-import { useRouter } from "next/navigation";
-import { FloatingParticles } from "@/components/auth/FloatingParticles";
-import { DiaryBook } from "@/components/auth/DiaryBook";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import DiaryCover from "@/components/auth/DiaryCover";
+import { SESSION_COOKIE } from "@/lib/auth";
+import { canResumeDiary } from "@/lib/cover-session";
 
-export default function CoverPage() {
-  const router = useRouter();
+// A fresh navigation (including PWA reopen) must check the current session;
+// a cached cover or redirect must never be shared with another user.
+export const dynamic = "force-dynamic";
 
-  return (
-    <div className="relative min-h-screen flex items-center justify-center overflow-hidden px-4 bg-gradient-to-br from-[#fdf8ec] via-[#f8f3e8] to-[#fbeee0]">
-      <FloatingParticles />
-      <div className="relative z-10">
-        <DiaryBook onAuthenticated={() => router.push("/home")} />
-      </div>
-    </div>
-  );
+export default async function CoverPage() {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (await canResumeDiary(token)) redirect("/home");
+  return <DiaryCover />;
 }
